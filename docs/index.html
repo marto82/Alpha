@@ -1,0 +1,83 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Swing signals</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef1f4;--fg:#16212e;--line:#c5ced8;--up:#087a5b;--dn:#b3305a}
+@media(prefers-color-scheme:dark){:root{--bg:#121a24;--fg:#e6edf5;--line:#304052;--up:#3fd0a4;--dn:#ff7aa2}}
+body{background:var(--bg);color:var(--fg);font:16px/1.5 "Segoe UI",system-ui,sans-serif;max-width:46rem;margin:auto;padding:1rem}
+h1{font-size:2rem;margin:.5rem 0}label{display:inline-block;margin:0 1rem .5rem 0}
+input,select,button{font:inherit}input{width:7rem;font:inherit;padding:.3rem}
+.row{border-top:1px solid var(--line);padding:.7rem 0}.L{color:var(--up)}.S{color:var(--dn)}
+</style></head><body>
+<h1 id="head">Loading…</h1><p id="sub"></p>
+<label>Capital $ <input id="cap" type="number" value="1000"></label>
+<label>BTC leverage <input id="lev" type="number" value="2" min="1" max="3"></label>
+<p id="stage"></p>
+<h2>My positions</h2><div id="mine"></div>
+<p><input id="ps" placeholder="Symbol"> <select id="pd"><option value="1">Long</option><option value="-1">Short</option></select>
+<input id="pe" type="number" placeholder="Entry"> <input id="pt" type="number" placeholder="Stop"> <input id="pq" type="number" placeholder="Quantity">
+<button id="add">Add position</button></p>
+<h2>Bitcoin</h2><div id="btc"></div>
+<h2>Stocks</h2><div id="stocks"></div>
+<h2>Model’s open positions</h2><div id="open"></div>
+<h2>Backtest</h2><div id="bt"></div>
+<p>Signals are rules tested on past data, not predictions or financial advice. The stock test uses today’s index members, so it looks better than reality.</p>
+<script>
+const $=id=>document.getElementById(id),W=s=>s==1?'Long':'Short',T=r=>r==1?'uptrend':r==-1?'downtrend':'no clear trend';
+const load=k=>{try{return JSON.parse(localStorage[k]||'[]')}catch(e){return[]}};
+let D,P=load('pos'),J=load('journal');
+const save=()=>{try{localStorage.pos=JSON.stringify(P);localStorage.journal=JSON.stringify(J)}catch(e){}draw()};
+for(const k of ['cap','lev']){try{$(k).value=localStorage[k]||$(k).value}catch(e){}
+ $(k).oninput=()=>{try{localStorage[k]=$(k).value}catch(e){}draw()}}
+function state(){
+ const cap=+$('cap').value,l=J.slice(-4),wins=a=>a.filter(r=>r>0).length,sum=a=>a.reduce((x,y)=>x+y,0);
+ let risk=.25,max=.3;
+ const cold=l.length>1&&l.slice(-2).every(r=>r<=0);
+ const working=P.filter(p=>p.side*((D.prices[p.s]??p.entry)-p.entry)>=p.r).length>=2;
+ if(!cold&&(wins(l.slice(-3))>=2&&sum(l.slice(-3))>0||working)){risk=.5;max=.6}
+ if(!cold&&wins(l)>=3&&sum(l)>0){risk=1;max=1}
+ const open=sum(P.map(p=>Math.max(0,p.side*(p.entry-p.stop))*p.q))/cap;
+ const exp=sum(P.map(p=>(D.prices[p.s]??p.entry)*p.q))/cap;
+ return{cap,risk,max,open,exp}}
+function card(s,btc){
+ const S=state(),lev=btc?Math.min(3,Math.max(1,+$('lev').value)):1,dist=Math.abs(s.price-s.stop),notes=[];
+ let r=S.risk;
+ if(s.atr_pct>5){r/=2;notes.push('high volatility: half size')}
+ if(s.crowded){r/=2;notes.push('possibly crowded: half size')}
+ if(s.earnings===null)notes.push('earnings date unknown, check it');
+ let qty=Math.max(0,Math.min(S.cap*r/100/dist,S.cap*(S.max-S.exp)/s.price,S.cap*(.06-S.open)/dist,S.cap*lev/s.price));
+ const held=P.find(p=>p.s==s.symbol);
+ if(s.earnings){qty=0;notes.push('earnings within 7 days: skip')}
+ if(held&&(held.side!=s.side||held.side*(s.price-held.entry)<=0)){qty=0;notes.push('you hold a position that is not in profit: do not add')}
+ if(!qty&&!notes.length)notes.push('portfolio limit reached');
+ const liq=s.price*(1-s.side*(1/lev-.005));
+ if(btc&&lev>1&&dist/s.price>.8*(1/lev-.005))notes.push('stop is close to liquidation: lower the leverage');
+ return `<div class="row"><b class="${s.side==1?'L':'S'}">${W(s.side)} ${s.symbol}</b>, ${s.kind}<br>Price ${s.price}, stop ${s.stop}<br>
+ Size ${qty.toFixed(btc?4:2)} ($${(qty*s.price).toFixed(0)}), loss at stop about $${(qty*dist).toFixed(0)}${btc&&lev>1?`, liquidation near ${liq.toFixed(0)}`:''}<br><small>${notes.join('. ')}</small></div>`}
+function mine(){
+ const S=state();
+ $('stage').textContent=`Risk per trade now: ${S.risk}%. Open risk ${(S.open*100).toFixed(1)}% of 6%. Exposure ${(S.exp*100).toFixed(0)}% of ${S.max*100}%.`;
+ $('mine').innerHTML=P.map((p,i)=>{const px=D.prices[p.s],R=px?p.side*(px-p.entry)/p.r:null;
+  return `<div class="row">${W(p.side)} ${p.s}: ${p.q} at ${p.entry}, stop ${p.stop}${R===null?'':`, now ${R.toFixed(1)}R`}
+  ${R>=4&&!p.got?'<br><b class="L">At 4R: consider selling 75%, then exit the rest on a close beyond EMA9.</b>':R>=2&&p.side*(p.entry-p.stop)>0?'<br><b>At 2R: move the stop to your entry.</b>':''}
+  <br><button onclick="moveStop(${i})">Move stop</button> <button onclick="sell(${i})">Close all or part</button></div>`}).join('')||'<p>None. Start with small pilot positions.</p>'}
+function moveStop(i){const p=P[i],v=+prompt('New stop',p.stop);
+ if(!v)return; if(p.side*(v-p.stop)<0)return alert('A stop only moves in your favour.'); p.stop=v;save()}
+function sell(i){const p=P[i],px=+prompt('Exit price'),q=+prompt('Quantity to close',p.q);
+ if(!(px>0&&q>0&&q<=p.q))return;
+ p.got=(p.got||0)+p.side*(px-p.entry)*q/(p.r*p.q0);p.q-=q;
+ if(p.q<1e-9){J.push(p.got);P.splice(i,1)}save()}
+$('add').onclick=()=>{const s=$('ps').value.trim().toUpperCase(),side=+$('pd').value,e=+$('pe').value,t=+$('pt').value,q=+$('pq').value;
+ if(!(s&&e>0&&t>0&&q>0&&side*(e-t)>0))return alert('Fill all fields. A long stop is below entry, a short stop above.');
+ const old=P.find(p=>p.s==s);
+ if(old&&(old.side!=side||side*(e-old.entry)<=0))return alert('No averaging down: add only to a winning position.');
+ P.push({s,side,entry:e,stop:t,q,q0:q,r:Math.abs(e-t)});save()};
+const pos=p=>`<div class="row">${W(p.side)} ${p.symbol} since ${p.date}: entry ${p.entry}, trailing stop ${p.stop}</div>`;
+function draw(){if(!D)return;const b=D.btc;mine();
+ $('head').textContent=`Bitcoin $${b.price}: ${T(b.regime)}`;
+ $('sub').textContent=`Candle of ${D.updated}. US market: ${T(D.market)} (${D.stock_date}).`;
+ $('btc').innerHTML=b.signal?card(b.signal,true):b.position?pos(b.position):'<p>No signal today. Waiting is fine.</p>';
+ $('stocks').innerHTML=D.stocks.map(s=>card(s)).join('')||'<p>No stock setups today.</p>';
+ $('open').innerHTML=D.positions.map(pos).join('')||'<p>None.</p>';
+ $('bt').innerHTML=Object.entries(D.backtest).map(([m,v])=>Object.entries(v).map(([k,x])=>`<div class="row"><b>${m} ${k}</b>: ${x.trades} trades`+(x.trades?`, ${x.win}% wins, average ${x.avgR}R, worst losing streak ${x.streak}, about ${x.days} days held`+(x.ret!==undefined?`, return ${x.ret}% at 1% risk, max drawdown ${x.dd}%`:''):'')+'</div>').join('')).join('')}
+fetch('data.json?'+Date.now()).then(r=>r.json()).then(d=>{D=d;draw()}).catch(()=>$('head').textContent='No data yet. Run the “scan” workflow on GitHub.');
+</script></body></html>
